@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RagGauge · RAG Evaluation Platform</title>
+<style>
+  :root {
+    --bg: #0f1117; --panel: #181b24; --panel2: #1f2330; --line: #2a2f3d;
+    --text: #e6e8ee; --muted: #9aa3b2; --accent: #6ea8fe; --good: #4ade80;
+    --warn: #fbbf24; --bad: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  header { padding: 18px 24px; border-bottom: 1px solid var(--line); display: flex;
+    align-items: baseline; gap: 12px; }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .3px; }
+  header span { color: var(--muted); font-size: 13px; }
+  .wrap { display: grid; grid-template-columns: 360px 1fr; gap: 18px; padding: 18px 24px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px;
+    color: var(--muted); margin: 0 0 12px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  input, textarea { width: 100%; background: var(--panel2); border: 1px solid var(--line);
+    color: var(--text); border-radius: 7px; padding: 8px 10px; font: inherit; }
+  textarea { resize: vertical; min-height: 70px; }
+  button { background: var(--accent); color: #0b1020; border: 0; border-radius: 7px;
+    padding: 9px 14px; font-weight: 600; cursor: pointer; margin-top: 12px; }
+  button.secondary { background: var(--panel2); color: var(--text); border: 1px solid var(--line); }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .chip { font-size: 12px; background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 999px; padding: 4px 10px; cursor: pointer; user-select: none; }
+  .chip.on { background: var(--accent); color: #0b1020; border-color: var(--accent); }
+  .doc { font-size: 12px; color: var(--muted); padding: 6px 0; border-bottom: 1px dashed var(--line); }
+  .bar { height: 8px; background: var(--panel2); border-radius: 6px; overflow: hidden; margin: 6px 0 14px; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+  .agg { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+  .metric { background: var(--panel2); border: 1px solid var(--line); border-radius: 9px;
+    padding: 10px 14px; min-width: 120px; }
+  .metric .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  .metric .v { font-size: 22px; font-weight: 700; }
+  .item { background: var(--panel2); border: 1px solid var(--line); border-radius: 9px;
+    padding: 12px 14px; margin-bottom: 10px; }
+  .item .q { font-weight: 600; margin-bottom: 4px; }
+  .item .a { color: var(--muted); font-size: 13px; margin-bottom: 8px; white-space: pre-wrap; }
+  .scores { display: flex; flex-wrap: wrap; gap: 8px; }
+  .score { font-size: 12px; padding: 3px 9px; border-radius: 6px; background: #11141c; border: 1px solid var(--line); }
+  .muted { color: var(--muted); font-size: 12px; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<header>
+  <h1>RagGauge</h1><span>RAG Evaluation Platform — retrieve → generate → judge</span>
+  <span id="status" class="pill" style="margin-left:auto">idle</span>
+</header>
+
+<div class="wrap">
+  <div>
+    <div class="panel">
+      <h2>1 · Knowledge base</h2>
+      <label>Filename</label>
+      <input id="docName" value="notes.md" />
+      <label>Document text</label>
+      <textarea id="docText" placeholder="Paste a document to index..."></textarea>
+      <button id="ingestBtn">Ingest document</button>
+      <div id="docList" style="margin-top:12px"></div>
+    </div>
+
+    <div class="panel" style="margin-top:18px">
+      <h2>2 · Evaluation run</h2>
+      <label>Run name</label>
+      <input id="runName" value="baseline-eval" />
+      <label>Dataset — one question per line (optional <code>question :: reference answer</code>)</label>
+      <textarea id="dataset" placeholder="What is the refund window? :: 30 days&#10;Who approves overtime?"></textarea>
+      <label>top_k (retrieved passages)</label>
+      <input id="topk" type="number" value="4" min="1" max="10" />
+      <label>Metrics</label>
+      <div class="chips" id="metrics"></div>
+      <button id="runBtn">Run evaluation</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Results</h2>
+    <div id="runMeta" class="muted">No run yet. Ingest a document, add questions, and hit “Run evaluation”.</div>
+    <div class="bar"><div id="progress"></div></div>
+    <div class="agg" id="agg"></div>
+    <div id="items"></div>
+  </div>
+</div>
+
+<script>
+const ALL_METRICS = ["faithfulness","answer_relevance","context_precision","hallucination","context_recall","answer_correctness"];
+const DEFAULT_ON = new Set(["faithfulness","answer_relevance","context_precision","hallucination"]);
+const $ = (id) => document.getElementById(id);
+
+// metric chips
+const chipsEl = $("metrics");
+ALL_METRICS.forEach(m => {
+  const c = document.createElement("div");
+  c.className = "chip" + (DEFAULT_ON.has(m) ? " on" : "");
+  c.textContent = m;
+  c.onclick = () => c.classList.toggle("on");
+  chipsEl.appendChild(c);
+});
+const selectedMetrics = () => [...chipsEl.querySelectorAll(".chip.on")].map(c => c.textContent);
+
+function setStatus(s) { $("status").textContent = s; }
+
+async function loadDocs() {
+  const docs = await (await fetch("/api/documents")).json();
+  $("docList").innerHTML = docs.length
+    ? docs.map(d => `<div class="doc">📄 ${d.filename} — ${d.num_chunks} chunks</div>`).join("")
+    : `<div class="muted">No documents indexed yet.</div>`;
+}
+
+$("ingestBtn").onclick = async () => {
+  const filename = $("docName").value.trim() || "doc.txt";
+  const content = $("docText").value.trim();
+  if (!content) return alert("Paste some document text first.");
+  $("ingestBtn").disabled = true;
+  try {
+    await fetch("/api/documents", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ filename, content })
+    });
+    $("docText").value = "";
+    await loadDocs();
+  } finally { $("ingestBtn").disabled = false; }
+};
+
+function parseDataset() {
+  return $("dataset").value.split("\n").map(l => l.trim()).filter(Boolean).map(line => {
+    const i = line.indexOf("::");
+    return i >= 0
+      ? { question: line.slice(0, i).trim(), ground_truth: line.slice(i + 2).trim() }
+      : { question: line };
+  });
+}
+
+const COLOR = (m, v) => {
+  if (v == null) return "var(--muted)";
+  const good = m === "hallucination" ? v < 0.2 : v >= 0.7;
+  const bad = m === "hallucination" ? v > 0.5 : v < 0.4;
+  return good ? "var(--good)" : bad ? "var(--bad)" : "var(--warn)";
+};
+const fmt = (v) => (v == null ? "—" : Number(v).toFixed(2));
+
+function renderScores(scores) {
+  return Object.entries(scores || {}).map(([m, r]) => {
+    const v = r && typeof r.score === "number" ? r.score : null;
+    const note = r && (r.error ? `error` : r.skipped ? `skipped` : "");
+    return `<span class="score" title="${(r&&r.reasoning||note||"").replace(/"/g,"'")}">
+      ${m}: <b style="color:${COLOR(m,v)}">${note || fmt(v)}</b></span>`;
+  }).join("");
+}
+
+const itemsEl = $("items"); const aggEl = $("agg");
+function upsertItem(ev) {
+  let el = document.getElementById("item-" + ev.index);
+  if (!el) {
+    el = document.createElement("div"); el.className = "item"; el.id = "item-" + ev.index;
+    itemsEl.appendChild(el);
+  }
+  el.innerHTML = `<div class="q">Q${ev.index + 1}. ${ev.question || ""}</div>` +
+    (ev.answer ? `<div class="a">${ev.answer}</div>` : "") +
+    (ev.error ? `<div class="a" style="color:var(--bad)">${ev.error}</div>` : "") +
+    `<div class="scores">${renderScores(ev.scores)}</div>`;
+}
+function renderAgg(agg) {
+  aggEl.innerHTML = Object.entries(agg || {}).map(([m, v]) =>
+    `<div class="metric"><div class="k">${m}</div><div class="v" style="color:${COLOR(m,v)}">${fmt(v)}</div></div>`
+  ).join("");
+}
+function setProgress(done, total) {
+  $("progress").style.width = total ? (100 * done / total) + "%" : "0%";
+  $("runMeta").textContent = `${done} / ${total} items evaluated`;
+}
+
+$("runBtn").onclick = async () => {
+  const dataset = parseDataset();
+  if (!dataset.length) return alert("Add at least one question.");
+  const metrics = selectedMetrics();
+  if (!metrics.length) return alert("Select at least one metric.");
+
+  itemsEl.innerHTML = ""; aggEl.innerHTML = "";
+  $("runBtn").disabled = true; setStatus("starting");
+
+  const run = await (await fetch("/api/eval/runs", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({
+      name: $("runName").value.trim() || "eval",
+      dataset,
+      config: { top_k: parseInt($("topk").value) || 4, metrics }
+    })
+  })).json();
+
+  setProgress(0, run.total_items);
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws/eval/${run.id}`);
+
+  ws.onmessage = (msg) => {
+    const ev = JSON.parse(msg.data);
+    switch (ev.type) {
+      case "snapshot": setStatus(ev.status); setProgress(ev.completed, ev.total); renderAgg(ev.aggregate); break;
+      case "run_started": setStatus("running"); setProgress(0, ev.total); break;
+      case "item_started": setStatus(`running · Q${ev.index + 1}`); upsertItem(ev); break;
+      case "item_completed":
+      case "item_failed": upsertItem(ev); setProgress(ev.completed, ev.total); break;
+      case "run_completed": setStatus("completed"); renderAgg(ev.aggregate); $("runBtn").disabled = false; ws.close(); break;
+      case "run_failed": setStatus("failed"); $("runMeta").textContent = "Run failed: " + ev.error; $("runBtn").disabled = false; ws.close(); break;
+    }
+  };
+  ws.onclose = () => { $("runBtn").disabled = false; };
+  ws.onerror = () => { setStatus("ws error"); $("runBtn").disabled = false; };
+};
+
+loadDocs();
+</script>
+</body>
+</html>
